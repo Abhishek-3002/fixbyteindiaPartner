@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { hasPermission, type PermissionCode } from '../lib/businessLogic';
+import { parseJsonResponse } from '../lib/apiClient';
 import { signInWithGooglePopup, firebaseLogOut } from '../lib/firebase';
 
 export interface PortalUser {
@@ -32,7 +33,7 @@ interface AuthContextValue {
   setSessionToken: (token: string | null, opts?: { mfaRequired?: boolean }) => Promise<void>;
   refreshUser: () => Promise<void>;
   apiFetch: (path: string, init?: RequestInit) => Promise<Response>;
-  signInWithGoogle: () => Promise<{ mfaRequired: boolean; redirectTo: string }>;
+  signInWithGoogle: () => Promise<{ token: string; mfaRequired: boolean; redirectTo: string }>;
   signInFounderWithGoogle: () => Promise<{
     token: string;
     mfaRequired: boolean;
@@ -89,16 +90,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const res = await fetch('/api/auth/me', {
         headers: { Authorization: `Bearer ${activeToken}` },
       });
-      if (!res.ok) {
+      const parsed = await parseJsonResponse<{
+        user?: PortalUser;
+        mfaRequired?: boolean;
+        latestRuleVersion?: number;
+      }>(res);
+      if (!parsed.ok || !parsed.data?.user) {
         setUser(null);
         setToken(null);
         setMfaRequired(false);
         return;
       }
-      const data = await res.json();
-      setUser(data.user);
-      setMfaRequired(Boolean(data.mfaRequired));
-      setLatestRuleVersion(Number(data.latestRuleVersion ?? 1));
+      setUser(parsed.data.user);
+      setMfaRequired(Boolean(parsed.data.mfaRequired));
+      setLatestRuleVersion(Number(parsed.data.latestRuleVersion ?? 1));
     } catch {
       setUser(null);
       setMfaRequired(false);
@@ -140,12 +145,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ idToken }),
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Google sign-in failed.');
+    const parsed = await parseJsonResponse<{
+      token?: string;
+      mfaRequired?: boolean;
+      redirectTo?: string;
+      error?: string;
+    }>(res, 'Google sign-in failed.');
+    if (!parsed.ok || !parsed.data?.token) {
+      await firebaseLogOut().catch(() => {});
+      throw new Error(parsed.error || 'Google sign-in failed.');
     }
-    await setSessionToken(data.token, { mfaRequired: Boolean(data.mfaRequired) });
-    return { mfaRequired: Boolean(data.mfaRequired), redirectTo: String(data.redirectTo || '/admin/dashboard') };
+    await setSessionToken(parsed.data.token, { mfaRequired: Boolean(parsed.data.mfaRequired) });
+    return {
+      token: String(parsed.data.token),
+      mfaRequired: Boolean(parsed.data.mfaRequired),
+      redirectTo: String(parsed.data.redirectTo || '/admin/dashboard'),
+    };
   }, [setSessionToken]);
 
   const signInFounderWithGoogle = useCallback(async () => {
@@ -156,17 +171,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ idToken }),
     });
-    const data = await res.json();
-    if (!res.ok) {
+    const parsed = await parseJsonResponse<{
+      token?: string;
+      mfaRequired?: boolean;
+      mfaEnrollmentRequired?: boolean;
+      redirectTo?: string;
+      error?: string;
+    }>(res, 'Access Denied. Unauthorized Google account.');
+    if (!parsed.ok || !parsed.data?.token) {
       await firebaseLogOut().catch(() => {});
-      throw new Error(data.error || 'Access Denied. Unauthorized Google account.');
+      throw new Error(parsed.error || 'Access Denied. Unauthorized Google account.');
     }
-    await setSessionToken(data.token, { mfaRequired: Boolean(data.mfaRequired) });
+    await setSessionToken(parsed.data.token, { mfaRequired: Boolean(parsed.data.mfaRequired) });
     return {
-      token: String(data.token),
-      mfaRequired: Boolean(data.mfaRequired),
-      mfaEnrollmentRequired: Boolean(data.mfaEnrollmentRequired),
-      redirectTo: String(data.redirectTo || '/super-admin'),
+      token: String(parsed.data.token),
+      mfaRequired: Boolean(parsed.data.mfaRequired),
+      mfaEnrollmentRequired: Boolean(parsed.data.mfaEnrollmentRequired),
+      redirectTo: String(parsed.data.redirectTo || '/super-admin'),
     };
   }, [setSessionToken]);
 

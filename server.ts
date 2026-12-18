@@ -67,6 +67,28 @@ async function startServer() {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
+  // Global JSON error handler for malformed request bodies or uncaught API errors
+  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.path.startsWith('/api')) {
+      const status =
+        typeof (err as { status?: number })?.status === 'number'
+          ? (err as { status: number }).status
+          : 500;
+      const isBadJson =
+        err instanceof SyntaxError && status === 400 && 'body' in (err as object);
+      if (!isBadJson) {
+        console.error('Unhandled API error:', err);
+      }
+      res.status(status).json({
+        error: isBadJson
+          ? 'Invalid JSON request payload.'
+          : 'Unexpected server error. Please try again.',
+      });
+      return;
+    }
+    next(err);
+  });
+
   if (!isProd) {
     const vite = await createViteServer({
       server: { middlewareMode: true },

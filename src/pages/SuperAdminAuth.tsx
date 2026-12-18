@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ShieldAlert, ShieldCheck, KeyRound, Lock, ArrowLeft, AlertCircle } from 'lucide-react';
 import { BrandMark } from '../components/BrandMark';
 import { useAuth } from '../context/AuthContext';
+import { parseJsonResponse } from '../lib/apiClient';
 
 export const AccessDeniedPage: React.FC<{
   title?: string;
@@ -67,8 +68,17 @@ export const SuperAdminLoginPage: React.FC = () => {
 
   useEffect(() => {
     fetch('/api/auth/super-admin/status')
-      .then((r) => r.json())
-      .then((d) => setStatus(d))
+      .then((r) =>
+        parseJsonResponse<{
+          initialized: boolean;
+          googleOAuthRequired: boolean;
+          mfaRequired: boolean;
+          googleIdentityBound: boolean;
+        }>(r),
+      )
+      .then((parsed) => {
+        if (parsed.ok && parsed.data) setStatus(parsed.data);
+      })
       .catch(() => {});
   }, []);
 
@@ -80,10 +90,16 @@ export const SuperAdminLoginPage: React.FC = () => {
       method: 'POST',
       headers: { Authorization: `Bearer ${sessionTok}` },
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Could not start MFA enrollment.');
-    setMfaSecret(data.secret);
-    setMfaUri(data.otpAuthUri);
+    const parsed = await parseJsonResponse<{
+      secret?: string;
+      otpAuthUri?: string;
+      error?: string;
+    }>(res, 'Could not start MFA enrollment.');
+    if (!parsed.ok || !parsed.data?.secret) {
+      throw new Error(parsed.error || 'Could not start MFA enrollment.');
+    }
+    setMfaSecret(parsed.data.secret);
+    setMfaUri(parsed.data.otpAuthUri ?? null);
     setStage('enroll');
   };
 
@@ -121,9 +137,12 @@ export const SuperAdminLoginPage: React.FC = () => {
         },
         body: JSON.stringify({ code: mfaCode }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Invalid 6-digit authenticator code.');
+      const parsed = await parseJsonResponse<{ error?: string }>(
+        res,
+        'Invalid 6-digit authenticator code.',
+      );
+      if (!parsed.ok) {
+        setError(parsed.error || 'Invalid 6-digit authenticator code.');
         return;
       }
       await setSessionToken(tok, { mfaRequired: false });
@@ -149,9 +168,12 @@ export const SuperAdminLoginPage: React.FC = () => {
         },
         body: JSON.stringify({ code: mfaCode }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Invalid 6-digit verification code.');
+      const parsed = await parseJsonResponse<{ error?: string }>(
+        res,
+        'Invalid 6-digit verification code.',
+      );
+      if (!parsed.ok) {
+        setError(parsed.error || 'Invalid 6-digit verification code.');
         return;
       }
       await setSessionToken(tok, { mfaRequired: false });

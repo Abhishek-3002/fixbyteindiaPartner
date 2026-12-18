@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Eye, EyeOff, Lock, Shield, ArrowLeft, CheckCircle2, AlertCircle } from 'lucide-react';
 import { BrandMark } from '../components/BrandMark';
 import { useAuth } from '../context/AuthContext';
+import { parseJsonResponse } from '../lib/apiClient';
 import { INDIAN_STATES, validatePasswordStrength } from '../lib/businessLogic';
 
 const AuthShell: React.FC<{ title: string; subtitle: string; children: React.ReactNode }> = ({
@@ -88,12 +89,13 @@ export const InitialSetupPage: React.FC = () => {
 
   useEffect(() => {
     fetch('/api/auth/setup-status')
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.setupCompleted) {
+      .then((r) => parseJsonResponse<{ setupCompleted?: boolean }>(r))
+      .then((parsed) => {
+        if (parsed.ok && parsed.data?.setupCompleted) {
           setCompleted(true);
         }
       })
+      .catch(() => {})
       .finally(() => setChecking(false));
   }, []);
 
@@ -123,16 +125,20 @@ export const InitialSetupPage: React.FC = () => {
           emailVerifiedConfirm,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Setup failed.');
+      const parsed = await parseJsonResponse<{
+        token: string;
+        mfaEnrollment: { secret: string; otpAuthUri: string };
+        error?: string;
+      }>(res, 'Setup failed.');
+      if (!parsed.ok || !parsed.data) {
+        setError(parsed.error || 'Setup failed.');
         if (res.status === 409) setCompleted(true);
         return;
       }
-      setSetupToken(data.token);
-      setMfaSecret(data.mfaEnrollment.secret);
-      setMfaUri(data.mfaEnrollment.otpAuthUri);
-      await setSessionToken(data.token, { mfaRequired: false });
+      setSetupToken(parsed.data.token);
+      setMfaSecret(parsed.data.mfaEnrollment.secret);
+      setMfaUri(parsed.data.mfaEnrollment.otpAuthUri);
+      await setSessionToken(parsed.data.token, { mfaRequired: false });
     } catch {
       setError('Network error. Please try again.');
     } finally {
@@ -153,9 +159,9 @@ export const InitialSetupPage: React.FC = () => {
         },
         body: JSON.stringify({ code: mfaCode }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Verification failed.');
+      const parsed = await parseJsonResponse<{ error?: string }>(res, 'Verification failed.');
+      if (!parsed.ok) {
+        setError(parsed.error || 'Verification failed.');
         return;
       }
       await setSessionToken(setupToken, { mfaRequired: false });
@@ -399,8 +405,10 @@ export const LoginPage: React.FC<{ portal?: 'staff' | 'admin' }> = ({ portal = '
 
   useEffect(() => {
     fetch('/api/auth/setup-status')
-      .then((r) => r.json())
-      .then((d) => setSetupOpen(!d.setupCompleted))
+      .then((r) => parseJsonResponse<{ setupCompleted?: boolean }>(r))
+      .then((parsed) => {
+        if (parsed.ok && parsed.data) setSetupOpen(!parsed.data.setupCompleted);
+      })
       .catch(() => {});
   }, []);
 
@@ -415,18 +423,23 @@ export const LoginPage: React.FC<{ portal?: 'staff' | 'admin' }> = ({ portal = '
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password, rememberMe, portal }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Invalid credentials.');
+      const parsed = await parseJsonResponse<{
+        token?: string;
+        mfaRequired?: boolean;
+        redirectTo?: string;
+        error?: string;
+      }>(res, 'Invalid credentials.');
+      if (!parsed.ok || !parsed.data?.token) {
+        setError(parsed.error || 'Invalid credentials.');
         return;
       }
-      if (data.mfaRequired) {
-        setMfaChallengeToken(data.token);
-        await setSessionToken(data.token, { mfaRequired: true });
+      if (parsed.data.mfaRequired) {
+        setMfaChallengeToken(parsed.data.token);
+        await setSessionToken(parsed.data.token, { mfaRequired: true });
         return;
       }
-      await setSessionToken(data.token, { mfaRequired: false });
-      navigate(data.redirectTo || '/admin/dashboard');
+      await setSessionToken(parsed.data.token, { mfaRequired: false });
+      navigate(parsed.data.redirectTo || '/admin/dashboard');
     } catch {
       setError('Unable to reach server. Please try again.');
     } finally {
@@ -440,7 +453,7 @@ export const LoginPage: React.FC<{ portal?: 'staff' | 'admin' }> = ({ portal = '
     try {
       const out = await signInWithGoogle();
       if (out.mfaRequired) {
-        setMfaChallengeToken(token || 'pending');
+        setMfaChallengeToken(out.token);
         return;
       }
       navigate(out.redirectTo);
@@ -465,13 +478,16 @@ export const LoginPage: React.FC<{ portal?: 'staff' | 'admin' }> = ({ portal = '
         },
         body: JSON.stringify({ code: mfaCode }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Invalid 6-digit code.');
+      const parsed = await parseJsonResponse<{ redirectTo?: string; error?: string }>(
+        res,
+        'Invalid 6-digit code.',
+      );
+      if (!parsed.ok) {
+        setError(parsed.error || 'Invalid 6-digit code.');
         return;
       }
       await setSessionToken(activeTok, { mfaRequired: false });
-      navigate(data.redirectTo || '/admin/dashboard');
+      navigate(parsed.data?.redirectTo || '/admin/dashboard');
     } catch {
       setError('Unable to verify code.');
     } finally {
@@ -490,9 +506,14 @@ export const LoginPage: React.FC<{ portal?: 'staff' | 'admin' }> = ({ portal = '
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email }),
       });
-      const data = await res.json();
-      if (!res.ok) setError(data.error || 'Unable to process request.');
-      else setInfo(data.message);
+      const parsed = await parseJsonResponse<{ message?: string; error?: string }>(
+        res,
+        'Unable to process request.',
+      );
+      if (!parsed.ok) setError(parsed.error || 'Unable to process request.');
+      else setInfo(parsed.data?.message || 'Password reset request submitted.');
+    } catch {
+      setError('Unable to reach server. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -802,12 +823,15 @@ export const StaffApplyPage: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(form),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Application could not be submitted.');
+      const parsed = await parseJsonResponse<{
+        application?: { applicationCode: string };
+        error?: string;
+      }>(res, 'Application could not be submitted.');
+      if (!parsed.ok || !parsed.data?.application) {
+        setError(parsed.error || 'Application could not be submitted.');
         return;
       }
-      setAppCode(data.application.applicationCode);
+      setAppCode(parsed.data.application.applicationCode);
     } catch {
       setError('Unable to reach server.');
     } finally {
@@ -1011,27 +1035,48 @@ export const InviteAcceptPage: React.FC = () => {
 
   useEffect(() => {
     fetch(`/api/public/invite/${token}`)
-      .then((r) => r.json())
-      .then((d) => {
-        if (d.error) setError(d.error);
-        else setInvite(d.invitation);
-      });
+      .then((r) =>
+        parseJsonResponse<{
+          invitation?: { fullName: string; email: string; roleCode: string; workerType: string };
+          error?: string;
+        }>(r, 'Could not verify invitation link.'),
+      )
+      .then((parsed) => {
+        if (!parsed.ok) setError(parsed.error || 'Could not verify invitation link.');
+        else if (parsed.data?.invitation) setInvite(parsed.data.invitation);
+      })
+      .catch(() => setError('Unable to reach server.'));
     fetch('/api/public/rules')
-      .then((r) => r.json())
-      .then((d) => setRules(d.rules ?? []));
+      .then((r) =>
+        parseJsonResponse<{ rules?: Array<{ ruleNumber: number; title: string; content: string }> }>(r),
+      )
+      .then((parsed) => {
+        if (parsed.ok && parsed.data?.rules) setRules(parsed.data.rules);
+      })
+      .catch(() => {});
   }, [token]);
 
   const handleAccept = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    const res = await fetch(`/api/public/invite/${token}/accept`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password, acceptRules }),
-    });
-    const data = await res.json();
-    if (!res.ok) setError(data.error || 'Could not activate account.');
-    else setDoneCode(data.staffCode);
+    try {
+      const res = await fetch(`/api/public/invite/${token}/accept`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password, acceptRules }),
+      });
+      const parsed = await parseJsonResponse<{ staffCode?: string; error?: string }>(
+        res,
+        'Could not activate account.',
+      );
+      if (!parsed.ok || !parsed.data?.staffCode) {
+        setError(parsed.error || 'Could not activate account.');
+      } else {
+        setDoneCode(parsed.data.staffCode);
+      }
+    } catch {
+      setError('Unable to reach server. Please try again.');
+    }
   };
 
   return (

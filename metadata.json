@@ -1,0 +1,6 @@
+{
+  "name": "FIXBYTE INDIA",
+  "description": "Enterprise Company Operating System for PAN-India sales network, staff management, CRM, finance, commissions, projects, and operations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
